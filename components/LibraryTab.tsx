@@ -6,7 +6,7 @@ import { formatCost } from '@/lib/pricing'
 import { uploadLibraryFile } from '@/lib/storage'
 import type { LibraryDocument } from '@/lib/types'
 
-const MAX_FILE_BYTES = 15 * 1024 * 1024 // 15MB
+const MAX_FILE_BYTES = 32 * 1024 * 1024 // 32MB
 const ACCEPTED_EXTENSIONS = ['.pdf', '.txt', '.md', '.markdown']
 
 interface LibraryTabProps {
@@ -63,7 +63,7 @@ export default function LibraryTab({ token }: LibraryTabProps) {
       return
     }
     if (file.size > MAX_FILE_BYTES) {
-      setError('File is too large — the limit is 15MB.')
+      setError('File is too large — the limit is 32MB.')
       e.target.value = ''
       return
     }

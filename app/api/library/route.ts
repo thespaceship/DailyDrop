@@ -8,8 +8,19 @@ import { logApiUsage } from '@/lib/usageLog'
 
 export const maxDuration = 60
 
-const MAX_DOCUMENT_CHARS = 100_000
-const MAX_FILE_BYTES = 15 * 1024 * 1024 // 15MB
+// How much of the document Claude actually reads to write the summary. Set just
+// under Claude Sonnet 4.6's 1M-token context window (~4M characters) so that
+// every realistic document — even a full annual report — is read in full, and
+// only a pathological multi-thousand-page file gets trimmed to fit rather than
+// failing the request outright. This is the safety ceiling, not a normal cap.
+const MAX_SUMMARY_INPUT_CHARS = 2_000_000
+
+// How much extracted text we keep in the `content` column. Nothing ever re-reads
+// it (briefings use only the summary), so this cap just stops a very large
+// document from bloating the row — it does NOT limit how much Claude reads above.
+const MAX_STORED_CONTENT_CHARS = 100_000
+
+const MAX_FILE_BYTES = 32 * 1024 * 1024 // 32MB
 
 // Below this, local extraction likely just picked up stray vector text
 // (headers, page numbers) from an otherwise scanned/image PDF — not enough
@@ -71,12 +82,12 @@ export async function POST(req: NextRequest) {
 
       const contentLength = Number(fileRes.headers.get('content-length') || 0)
       if (contentLength > MAX_FILE_BYTES) {
-        return NextResponse.json({ error: 'File is too large (15MB limit)' }, { status: 400 })
+        return NextResponse.json({ error: 'File is too large (32MB limit)' }, { status: 400 })
       }
 
       const arrayBuffer = await fileRes.arrayBuffer()
       if (arrayBuffer.byteLength > MAX_FILE_BYTES) {
-        return NextResponse.json({ error: 'File is too large (15MB limit)' }, { status: 400 })
+        return NextResponse.json({ error: 'File is too large (32MB limit)' }, { status: 400 })
       }
 
       // Try extracting the PDF's text locally first — Claude's native PDF
@@ -95,14 +106,16 @@ export async function POST(req: NextRequest) {
       }
 
       if (extractedText.length >= MIN_EXTRACTED_PDF_CHARS) {
-        const trimmed = extractedText.slice(0, MAX_DOCUMENT_CHARS)
+        // Summarize from the whole document (up to the safety ceiling), not just
+        // its opening pages, so the summary reflects the entire file.
+        const forSummary = extractedText.slice(0, MAX_SUMMARY_INPUT_CHARS)
         const result = await callClaude(
-          `${SUMMARY_INSTRUCTIONS}\n\nTITLE: ${title}\n\nDOCUMENT:\n${trimmed.slice(0, 30_000)}`,
+          `${SUMMARY_INSTRUCTIONS}\n\nTITLE: ${title}\n\nDOCUMENT:\n${forSummary}`,
           600
         )
         summary = result.text
         usage = result.usage
-        content = trimmed
+        content = extractedText.slice(0, MAX_STORED_CONTENT_CHARS)
       } else {
         const base64 = Buffer.from(arrayBuffer).toString('base64')
         const result = await callClaudeWithPdf(SUMMARY_INSTRUCTIONS, base64, 600)
@@ -112,14 +125,15 @@ export async function POST(req: NextRequest) {
       }
     } else if (typeof body.content === 'string' && body.content.trim().length >= 50) {
       // Text path (pasted text, or a .txt/.md file already read client-side)
-      const trimmed = body.content.trim().slice(0, MAX_DOCUMENT_CHARS)
+      const fullText = body.content.trim()
+      const forSummary = fullText.slice(0, MAX_SUMMARY_INPUT_CHARS)
       const result = await callClaude(
-        `${SUMMARY_INSTRUCTIONS}\n\nTITLE: ${title}\n\nDOCUMENT:\n${trimmed.slice(0, 30_000)}`,
+        `${SUMMARY_INSTRUCTIONS}\n\nTITLE: ${title}\n\nDOCUMENT:\n${forSummary}`,
         600
       )
       summary = result.text
       usage = result.usage
-      content = trimmed
+      content = fullText.slice(0, MAX_STORED_CONTENT_CHARS)
     } else {
       return NextResponse.json(
         { error: 'Provide document text (at least 50 characters) or upload a file' },
