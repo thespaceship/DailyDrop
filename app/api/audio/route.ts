@@ -56,11 +56,15 @@ export async function POST(req: NextRequest) {
     const cost = ttsCost(script)
     await logApiUsage(ownerFromRequest(req), 'audio_narration', 'openai', cost)
 
-    return NextResponse.json({
-      audio: buffer.toString('base64'),
-      audioUrl,
-      cost,
-    })
+    // Only send the audio bytes back if the upload failed. Vercel caps
+    // response bodies at ~4.5MB, and base64 inflates the MP3 by a third, so
+    // a long briefing would otherwise blow the limit and the browser would
+    // get a non-JSON error page even though the audio was generated fine.
+    // When the upload worked, the client just plays the public URL.
+    const MAX_INLINE_BYTES = 3_000_000
+    const audio = !audioUrl && buffer.byteLength <= MAX_INLINE_BYTES ? buffer.toString('base64') : null
+
+    return NextResponse.json({ audio, audioUrl, cost })
   } catch (err) {
     console.error('Audio error:', err)
     const message = err instanceof Error ? err.message : 'Failed to generate audio'

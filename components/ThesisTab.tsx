@@ -80,9 +80,11 @@ export default function ThesisTab({ token, settings }: ThesisTabProps) {
         headers: { 'Content-Type': 'application/json', 'x-drop-token': token },
         body: JSON.stringify({ script: thesis.content, voiceId: settings.voiceId }),
       })
-      const data = await res.json()
+      const data = await res.json().catch(() => null)
+      if (!data) throw new Error(`Audio generation failed (unreadable server response, HTTP ${res.status}). Try again.`)
       if (!res.ok) throw new Error(data.error || 'Audio generation failed')
-      setAudioSrc(`data:audio/mpeg;base64,${data.audio}`)
+      if (!data.audioUrl && !data.audio) throw new Error("Audio was generated but couldn't be saved. Try again.")
+      setAudioSrc(data.audioUrl ?? `data:audio/mpeg;base64,${data.audio}`)
       setAudioCost(typeof data.cost === 'number' ? data.cost : null)
     } catch (err) {
       setAudioError(err instanceof Error ? err.message : 'Audio generation failed')

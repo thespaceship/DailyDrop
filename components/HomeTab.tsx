@@ -365,10 +365,18 @@ export default function HomeTab({ token, settings }: HomeTabProps) {
         headers: { 'Content-Type': 'application/json', 'x-drop-token': token },
         body: JSON.stringify({ script, voiceId: settings.voiceId }),
       })
-      const audioData = await audioRes.json()
+      const audioData = await audioRes.json().catch(() => null)
+      if (!audioData) {
+        throw new Error(
+          `Audio generation failed (server returned an unreadable response, HTTP ${audioRes.status}). The audio may still have been generated — try again.`
+        )
+      }
       if (!audioRes.ok) throw new Error(audioData.error || 'Audio generation failed')
+      if (!audioData.audioUrl && !audioData.audio) {
+        throw new Error("Audio was generated but couldn't be saved or returned. Check the Supabase Storage bucket policy and try again.")
+      }
 
-      setAudioSrc(`data:audio/mpeg;base64,${audioData.audio}`)
+      setAudioSrc(audioData.audioUrl ?? `data:audio/mpeg;base64,${audioData.audio}`)
       setAudioCost(typeof audioData.cost === 'number' ? audioData.cost : null)
       if (audioData.audioUrl) {
         setAudioUrl(audioData.audioUrl)
