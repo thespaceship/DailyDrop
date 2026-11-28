@@ -127,6 +127,77 @@ export function dedupe(calls) {
   return out
 }
 
+export const EXTRACT_EFFORT = 'medium'
+export const AUDIT_EFFORT = 'high'
+
+export function extractPrompt(video, transcript, partText, i, n, knownSpeakers = '') {
+  const partNote = n > 1
+    ? `\n\nThis is PART ${i + 1} of ${n} of the transcript (parts overlap slightly). Extract calls made in this part only.${knownSpeakers ? ` Speakers identified earlier: ${knownSpeakers}.` : ''}`
+    : ''
+  return `${head(video, transcript.language)}${partNote}
+
+<transcript>
+${partText}
+</transcript>
+
+List EVERY market call in this ${n > 1 ? 'part' : 'transcript'}: any forecast, warning, or buy/sell/avoid/hold view about a market, asset, sector, rate, currency, commodity or the economy — from the host, guests, or people being quoted. Include bullish and bearish calls, hedged ones (mark conditional), and calls made in passing. Skip pure description of what already happened unless it comes with a view about what happens next. One entry per distinct call; if a speaker repeats the same call, list it once with the clearest quote. Work through the text in order, all the way to the end.
+
+${ATTRIBUTION_RULES}`
+}
+
+export function auditPrompt(video, transcript, calls) {
+  const list = calls
+    .map((c, i) => `#${i}: [${c.speaker} / ${c.speaker_role} / ${c.attribution} — evidence: ${c.speaker_evidence}] ${c.asset} ${c.direction}${c.downturn_warning ? ' (downturn warning)' : ''}${c.conditional ? ' (conditional)' : ''} — ${c.claim} | timeframe: ${c.timeframe} | quote: "${c.quote}"`)
+    .join('\n')
+  return `${head(video, transcript.language)}
+
+<transcript>
+${transcript.text}
+</transcript>
+
+Someone else extracted the market calls below. Audit each one strictly against the transcript and give a verdict:
+- correct
+- mislabeled: real call, but asset / direction / warning flag / time frame is wrong (give the fix)
+- wrong_speaker: credited to the wrong person (give the fix)
+- overconfident_attribution: speaker may be right but the evidence doesn't justify "clear" (give the fixed attribution)
+- not_supported: the transcript doesn't say this
+- not_a_market_call: past description or not a market view
+- duplicate: same call as an earlier entry
+Use "same" for fields that don't change.
+
+${ATTRIBUTION_RULES}
+
+Then list market calls the extraction MISSED, in the same format with exact quotes. Read the whole transcript, start to end.
+
+EXTRACTED CALLS:
+${list || '(none)'}`
+}
+
+/** Request body for one Claude call returning JSON in the given schema (used by batches). */
+export function jsonParams({ model, prompt, schema, effort, maxTokens = 32000 }) {
+  return {
+    model,
+    max_tokens: maxTokens,
+    system: SYSTEM,
+    messages: [{ role: 'user', content: prompt }],
+    output_config: { effort, format: { type: 'json_schema', schema } },
+  }
+}
+
+export { EXTRACT_SCHEMA, AUDIT_SCHEMA }
+
+/** Combine the per-part extraction results for one video. */
+export function mergeParts(results) {
+  const langVotes = results.map(r => r.spoken_language)
+  return {
+    parts: results.length,
+    spokenLanguage: langVotes.find(l => l.code !== 'en') || langVotes[0],
+    speakers: results.flatMap(r => r.speakers).filter((s, i, a) => a.findIndex(x => x.name === s.name) === i),
+    calls: dedupe(results.flatMap(r => r.calls)),
+    rawCount: results.reduce((s, r) => s + r.calls.length, 0),
+  }
+}
+
 export async function extractCalls({ job, capUsd, video, transcript }) {
   const parts = splitParts(transcript.text)
   const results = []
