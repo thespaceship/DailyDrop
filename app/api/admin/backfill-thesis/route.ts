@@ -5,7 +5,7 @@ import { sbInsert, sbSelect, sbTrySelect } from '@/lib/supabase'
 import { claudeCost } from '@/lib/pricing'
 import { logApiUsage } from '@/lib/usageLog'
 
-export const maxDuration = 180
+export const maxDuration = 300
 
 const MAX_BRIEFINGS = 40
 const MAX_CHARS_PER_BRIEFING = 2500
@@ -89,7 +89,7 @@ Synthesize this history into a single investment thesis document. The thesis sho
 
 Output only the complete thesis document — no preamble, no commentary, no mention that this was built from historical backfill.`
 
-    const { text, usage } = await callClaude(prompt, 3000)
+    const { text, usage } = await callClaude(prompt, { maxTokens: 16000, effort: 'medium' })
     const version = (current?.version ?? 0) + 1
 
     const inserted = await sbInsert<{ id: string; version: number }>('investment_thesis', {

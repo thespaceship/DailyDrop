@@ -1,23 +1,9 @@
 import { sbInsert } from './supabase'
 
-export type UsageService =
-  | 'briefing_script'
-  | 'thesis_update'
-  | 'thesis_backfill'
-  | 'library_summary'
-  | 'curated_watchlist'
-  | 'audio_narration'
+import type { UsageProvider, UsageService } from './usageLabels'
 
-export type UsageProvider = 'anthropic' | 'openai'
-
-export const SERVICE_LABELS: Record<UsageService, string> = {
-  briefing_script: 'Briefing Script',
-  thesis_update: 'Thesis Update',
-  thesis_backfill: 'Thesis Backfill',
-  library_summary: 'Library Summary',
-  curated_watchlist: 'Curated Watchlist',
-  audio_narration: 'Audio Narration',
-}
+export { SERVICE_LABELS } from './usageLabels'
+export type { UsageProvider, UsageService } from './usageLabels'
 
 /**
  * Logs one cost-incurring API call for the admin usage panel. Never throws —

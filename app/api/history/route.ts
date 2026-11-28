@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { sbDelete, sbInsert, sbSelect } from '@/lib/supabase'
+import { cleanSourceIds, linkBriefingSources } from '@/lib/sources'
 import { isValidOwnerToken, ownerFromRequest } from '@/lib/owner'
 
 interface BriefingRow {
@@ -59,7 +60,21 @@ export async function POST(req: NextRequest) {
       email_senders: body.emailSenders ?? [],
     })
 
-    return NextResponse.json({ id: inserted[0]?.id })
+    const briefingId = inserted[0]?.id
+    // Record exactly which saved sources this briefing used. Non-fatal: the
+    // briefing itself is already saved even if this step fails.
+    let sourcesLinked = true
+    const sourceIds = cleanSourceIds(body.sourceIds)
+    if (briefingId && sourceIds.length > 0) {
+      try {
+        await linkBriefingSources(owner, briefingId, sourceIds)
+      } catch (err) {
+        sourcesLinked = false
+        console.error('Linking briefing sources failed:', err)
+      }
+    }
+
+    return NextResponse.json({ id: briefingId, sourcesLinked })
   } catch (err) {
     console.error('Save history error:', err)
     const message = err instanceof Error ? err.message : 'Failed to save briefing'

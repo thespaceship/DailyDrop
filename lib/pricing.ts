@@ -9,9 +9,11 @@ import { stripSectionMarkers } from './textUtils'
  * Rates change over time on both providers' ends — treat these as
  * "accurate as of when they were last checked," not permanently correct.
  */
+// Claude Sonnet 5.5 list price, checked 2026-11-28 ($2 in / $10 out per
+// million tokens). Output tokens include Claude's hidden thinking.
 export const CLAUDE_PRICING = {
-  inputPerMillionTokens: 3.0,
-  outputPerMillionTokens: 15.0,
+  inputPerMillionTokens: 2.0,
+  outputPerMillionTokens: 10.0,
 }
 
 export const OPENAI_TTS_HD_PRICING = {

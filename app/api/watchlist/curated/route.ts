@@ -7,9 +7,11 @@ import { claudeCost } from '@/lib/pricing'
 import { logApiUsage } from '@/lib/usageLog'
 import { formatQuoteLine, getQuotes } from '@/lib/prices'
 import { extractVideoId } from '@/lib/youtube'
+import { briefingMaterial } from '@/lib/briefingContext'
+import { SOURCE_SAFETY_SYSTEM } from '@/lib/sourcePrompt'
 import type { StockOutlook, WatchlistSentiment } from '@/lib/types'
 
-export const maxDuration = 180
+export const maxDuration = 300
 
 const MAX_ENTRIES = 15
 const VALID_SENTIMENTS = new Set<WatchlistSentiment>(['attractive', 'monitor', 'reducing', 'exit'])
@@ -99,10 +101,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Invalid access token' }, { status: 401 })
     }
 
-    const { insights, videoUrls } = await req.json()
+    const { insights, videoUrls, briefingId } = await req.json()
     if (!insights || typeof insights !== 'string') {
       return NextResponse.json({ error: 'No insights provided' }, { status: 400 })
     }
+
+    // Full saved sources for this briefing where available; otherwise the
+    // briefing summary, as before.
+    const material = await briefingMaterial(owner, briefingId, insights)
 
     // Same repeated-source guard as the thesis update: don't let a
     // re-submitted video get read as a second independent signal that
@@ -164,8 +170,8 @@ ${currentListText}
 CURRENT INVESTMENT THESIS:
 ${thesisRows[0]?.content || 'None yet.'}
 
-TODAY'S NEW INSIGHTS:
-${insights}${repeatedSourcesNote}
+TODAY'S NEW MATERIAL:
+${material.text}${repeatedSourcesNote}
 
 Produce an updated watchlist reflecting tickers with clear investment relevance mentioned across this context. Use live price action, where available, to sharpen sentiment and outlook calls — e.g. a stock down sharply against a bullish narrative, or up sharply against deteriorating fundamentals, is worth flagging as a divergence. For each ticker:
 - Use the official stock ticker symbol (e.g. AAPL, not "Apple")
@@ -174,14 +180,14 @@ Produce an updated watchlist reflecting tickers with clear investment relevance 
 - Give a directional outlook for each of 3 time horizons — 1 month, 6 months, 12 months — each exactly one of "sell_strong", "sell", "neutral", "buy", "buy_strong". Only assign a value for a horizon if the material above gives you a real, specific basis for a directional call at that horizon; otherwise use null for that horizon. Do not guess just to fill it in.
 
 Rules:
-- Build on the current list — refine sentiment/rationale/outlook for tickers still relevant, drop ones no longer supported by the evidence, add new ones from today's insights
+- Build on the current list — refine sentiment/rationale/outlook for tickers still relevant, drop ones no longer supported by the evidence, add new ones from today's material
 - Maximum ${MAX_ENTRIES} tickers total — prioritize the highest-conviction, most relevant names if there would be more
 - Only include tickers with a real, specific basis in the material above — do not invent or pad the list
 
 Output ONLY a JSON array, nothing else, in this exact shape:
 [{"ticker": "AAPL", "companyName": "Apple Inc.", "sentiment": "attractive", "rationale": "...", "outlook": {"oneMonth": "buy", "sixMonth": null, "twelveMonth": "buy_strong"}}]`
 
-    const { text, usage } = await callClaude(prompt, 1500)
+    const { text, usage } = await callClaude(prompt, { system: SOURCE_SAFETY_SYSTEM, maxTokens: 8000, effort: 'low' })
     const parsed = parseJsonLoose(text)
     const cost = claudeCost(usage)
     await logApiUsage(owner, 'curated_watchlist', 'anthropic', cost)

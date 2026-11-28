@@ -5,11 +5,12 @@ import { sbDelete, sbInsert, sbSelect } from '@/lib/supabase'
 import { isValidOwnerToken, ownerFromRequest } from '@/lib/owner'
 import { claudeCost } from '@/lib/pricing'
 import { logApiUsage } from '@/lib/usageLog'
+import { LIBRARY_PATH_PATTERN, libraryFileUrl } from '@/lib/storage'
 
-export const maxDuration = 60
+export const maxDuration = 300
 
 // How much of the document Claude actually reads to write the summary. Set just
-// under Claude Sonnet 4.6's 1M-token context window (~4M characters) so that
+// under Claude Sonnet 5.5's 1M-token context window (~4M characters) so that
 // every realistic document — even a full annual report — is read in full, and
 // only a pathological multi-thousand-page file gets trimmed to fit rather than
 // failing the request outright. This is the safety ceiling, not a normal cap.
@@ -73,9 +74,14 @@ export async function POST(req: NextRequest) {
     let usage: { inputTokens: number; outputTokens: number }
     let content: string
 
-    if (typeof body.fileUrl === 'string' && body.fileUrl) {
-      // File path (PDF): fetch the uploaded file from Storage.
-      const fileRes = await fetch(body.fileUrl)
+    if (typeof body.filePath === 'string' && body.filePath) {
+      // File path (PDF): fetch the uploaded file from our own Storage bucket.
+      // Only a path in the shape our upload-url route issues is accepted, and
+      // the URL is built here — never fetched from a client-supplied URL.
+      if (!LIBRARY_PATH_PATTERN.test(body.filePath)) {
+        return NextResponse.json({ error: 'Invalid file reference' }, { status: 400 })
+      }
+      const fileRes = await fetch(libraryFileUrl(body.filePath))
       if (!fileRes.ok) {
         return NextResponse.json({ error: 'Could not read the uploaded file' }, { status: 400 })
       }
@@ -98,7 +104,10 @@ export async function POST(req: NextRequest) {
       // what happens with scanned/image-only PDFs (no text layer to pull).
       let extractedText = ''
       try {
-        const pdf = await getDocumentProxy(new Uint8Array(arrayBuffer))
+        // Give pdf.js its own copy — it takes ownership of ("detaches") the
+        // buffer it's handed, which would leave nothing for the scanned-PDF
+        // fallback below to send to Claude.
+        const pdf = await getDocumentProxy(new Uint8Array(arrayBuffer.slice(0)))
         const { text } = await extractText(pdf, { mergePages: true })
         extractedText = text.trim()
       } catch {
@@ -111,14 +120,14 @@ export async function POST(req: NextRequest) {
         const forSummary = extractedText.slice(0, MAX_SUMMARY_INPUT_CHARS)
         const result = await callClaude(
           `${SUMMARY_INSTRUCTIONS}\n\nTITLE: ${title}\n\nDOCUMENT:\n${forSummary}`,
-          600
+          { maxTokens: 4000, effort: 'low' }
         )
         summary = result.text
         usage = result.usage
         content = extractedText.slice(0, MAX_STORED_CONTENT_CHARS)
       } else {
         const base64 = Buffer.from(arrayBuffer).toString('base64')
-        const result = await callClaudeWithPdf(SUMMARY_INSTRUCTIONS, base64, 600)
+        const result = await callClaudeWithPdf(SUMMARY_INSTRUCTIONS, base64, { maxTokens: 4000, effort: 'low' })
         summary = result.text
         usage = result.usage
         content = `[Summary generated from uploaded file: ${body.fileName || 'document.pdf'}]`
@@ -129,7 +138,7 @@ export async function POST(req: NextRequest) {
       const forSummary = fullText.slice(0, MAX_SUMMARY_INPUT_CHARS)
       const result = await callClaude(
         `${SUMMARY_INSTRUCTIONS}\n\nTITLE: ${title}\n\nDOCUMENT:\n${forSummary}`,
-        600
+        { maxTokens: 4000, effort: 'low' }
       )
       summary = result.text
       usage = result.usage

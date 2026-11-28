@@ -6,9 +6,11 @@ import { claudeCost } from '@/lib/pricing'
 import { logApiUsage } from '@/lib/usageLog'
 import { getQuotes } from '@/lib/prices'
 import { extractVideoId } from '@/lib/youtube'
+import { briefingMaterial } from '@/lib/briefingContext'
+import { SOURCE_SAFETY_SYSTEM } from '@/lib/sourcePrompt'
 import { DEFAULT_THESIS_PROMPT } from '@/lib/constants'
 
-export const maxDuration = 180
+export const maxDuration = 300
 
 interface ThesisRow {
   id: string
@@ -56,11 +58,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Invalid access token' }, { status: 401 })
     }
 
-    const { insights, videoUrls } = await req.json()
+    const { insights, videoUrls, briefingId } = await req.json()
 
     if (!insights || typeof insights !== 'string') {
       return NextResponse.json({ error: 'No insights provided' }, { status: 400 })
     }
+
+    // Full saved sources for this briefing where available; otherwise the
+    // briefing summary, as before.
+    const material = await briefingMaterial(owner, briefingId, insights)
 
     const current = (
       await sbTrySelect<ThesisRow>(
@@ -147,10 +153,10 @@ TODAY'S ACTUAL DATE: ${today}
 CURRENT THESIS (from previous analysis):
 ${current?.content || 'No thesis exists yet. Create the first version from today\'s insights.'}
 
-TODAY'S NEW INSIGHTS:
-${insights}${repeatedSourcesNote}${portfolioNote}
+TODAY'S NEW MATERIAL:
+${material.text}${repeatedSourcesNote}${portfolioNote}
 
-Update the investment thesis by integrating today's insights. The thesis should:
+Update the investment thesis by integrating today's new material. The thesis should:
 ${thesisInstructions}
 
 These rules always apply, in addition to the above:
@@ -170,7 +176,7 @@ These rules always apply, in addition to the above:
 
 Output the complete updated thesis document. Output only the thesis itself — no preamble, no commentary.`
 
-    const { text, usage } = await callClaude(prompt, 3000)
+    const { text, usage } = await callClaude(prompt, { system: SOURCE_SAFETY_SYSTEM, maxTokens: 16000, effort: 'medium' })
     const version = (current?.version ?? 0) + 1
 
     const inserted = await sbInsert<ThesisRow>('investment_thesis', {
@@ -183,7 +189,7 @@ Output the complete updated thesis document. Output only the thesis itself — n
     const cost = claudeCost(usage)
     await logApiUsage(owner, 'thesis_update', 'anthropic', cost)
 
-    return NextResponse.json({ thesis: inserted[0], cost })
+    return NextResponse.json({ thesis: inserted[0], cost, usedSources: material.usedSources })
   } catch (err) {
     console.error('Thesis update error:', err)
     const message = err instanceof Error ? err.message : 'Failed to update thesis'

@@ -1,14 +1,30 @@
 import { fetchWithRetry } from './retry'
 
+// SERVER-ONLY. This file uses the private Supabase key (service role), which
+// can read and write every table. Never import it from a 'use client'
+// component — the key would be shipped to every visitor's browser.
+
 function baseUrl(): string {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
   if (!url) throw new Error('NEXT_PUBLIC_SUPABASE_URL is not set')
   return url
 }
 
+export function serviceKey(): string {
+  if (typeof window !== 'undefined') {
+    throw new Error('lib/supabase must only be used on the server')
+  }
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY
+  if (!key) throw new Error('SUPABASE_SERVICE_ROLE_KEY is not set')
+  return key
+}
+
+export function supabaseUrl(): string {
+  return baseUrl()
+}
+
 function headers(extra: Record<string, string> = {}): Record<string, string> {
-  const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
-  if (!key) throw new Error('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY is not set')
+  const key = serviceKey()
   return {
     'Content-Type': 'application/json',
     apikey: key,

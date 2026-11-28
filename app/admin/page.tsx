@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Shield, Plus, Copy, Check, AlertTriangle, TrendingUp, MessageSquare, DollarSign } from 'lucide-react'
 import Logo from '@/components/Logo'
 import { formatCost } from '@/lib/pricing'
-import { SERVICE_LABELS, type UsageService } from '@/lib/usageLog'
+import { SERVICE_LABELS, type UsageService } from '@/lib/usageLabels'
 
 interface FeedbackEntry {
   id: string

@@ -1,17 +1,54 @@
+export type SourceStatus = 'complete' | 'partial' | 'failed' | 'not_english'
+
+/** Server's description of a saved source (never the full text). */
+export interface SourceInfo {
+  sourceId: string
+  kind: 'youtube' | 'email' | 'article'
+  title: string | null
+  author: string | null
+  publishedAt: string | null
+  language: string | null
+  charCount: number
+  status: SourceStatus
+  statusNote: string | null
+  hasNotes: boolean
+}
+
 export interface VideoItem {
   url: string
-  transcript: string | null
   status: 'loading' | 'ready' | 'error'
   errorMsg?: string
   alreadyUsed?: boolean
   lastUsedAt?: string | null
+  source?: SourceInfo
 }
 
 export interface EmailItem {
+  id: string
   sender: string
+  senderEmail: string
   subject: string
-  snippet: string
   time: string
+  isNewsletter: boolean
+}
+
+export interface ArticleItem {
+  url: string
+  status: 'loading' | 'ready' | 'needs-paste' | 'error'
+  errorMsg?: string
+  title?: string | null
+  source?: SourceInfo
+}
+
+export interface SourceReportItem {
+  sourceId: string
+  kind: 'youtube' | 'email' | 'article'
+  title: string | null
+  author: string | null
+  status: SourceStatus
+  statusNote: string | null
+  charCount: number
+  condensed: boolean
 }
 
 export interface Briefing {

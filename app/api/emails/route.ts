@@ -1,111 +1,95 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { fetchWithRetry } from '@/lib/retry'
+import {
+  gmailAccessToken,
+  gmailGet,
+  GmailAuthError,
+  header,
+  isNewsletterHeaders,
+  parseSender,
+  withTokenCookie,
+  type GmailMessage,
+} from '@/lib/gmail'
 
 export const dynamic = 'force-dynamic'
 export const revalidate = 0
 
-interface GmailHeader {
-  name: string
-  value: string
-}
+// Most newsletter readers get well under this per day; anything beyond it is
+// reported to the user rather than silently dropped.
+const MAX_EMAILS = 50
 
+/**
+ * Lists today's emails (since midnight Pacific) using headers only — sender,
+ * subject, time, and whether it looks like a newsletter. No message bodies are
+ * read, sent to Claude, or saved here. The user ticks which ones count, and
+ * only those are downloaded in full (see /api/emails/fetch).
+ */
 export async function GET(req: NextRequest) {
   try {
-    let accessToken = req.cookies.get('gmail_access_token')?.value
-    const refreshToken = req.cookies.get('gmail_refresh_token')?.value
-
-    if (!accessToken && refreshToken) {
-      const refreshRes = await fetchWithRetry('https://oauth2.googleapis.com/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          client_id: process.env.GOOGLE_CLIENT_ID!,
-          client_secret: process.env.GOOGLE_CLIENT_SECRET!,
-          refresh_token: refreshToken,
-          grant_type: 'refresh_token',
-        }),
-      })
-      const refreshData = await refreshRes.json()
-      accessToken = refreshData.access_token
-    }
-
+    const accessToken = await gmailAccessToken(req)
     if (!accessToken) {
       return NextResponse.json({ error: 'Not connected', emails: [] }, { status: 401 })
     }
 
-    // Compute midnight in Pacific time, regardless of server timezone
+    // Same time window as before this change (kept deliberately). Note: on
+    // Vercel's UTC servers this works out to 4pm Pacific the previous day
+    // (5pm in summer), not midnight — so last evening's newsletters count too.
     const now = new Date()
     const pacificString = now.toLocaleString('en-US', { timeZone: 'America/Los_Angeles' })
     const pacificMidnight = new Date(pacificString)
     pacificMidnight.setHours(0, 0, 0, 0)
     const after = Math.floor(pacificMidnight.getTime() / 1000)
 
-    const searchRes = await fetchWithRetry(
-      `https://gmail.googleapis.com/gmail/v1/users/me/messages?q=after:${after}&maxResults=50`,
-      {
-        headers: { Authorization: `Bearer ${accessToken}` },
-        cache: 'no-store',
+    const query = encodeURIComponent(`after:${after} -in:sent -in:chats -in:drafts`)
+    const ids: string[] = []
+    let pageToken = ''
+    let moreThanMax = false
+    do {
+      const page = await gmailGet<{ messages?: { id: string }[]; nextPageToken?: string }>(
+        accessToken,
+        `/messages?q=${query}&maxResults=${MAX_EMAILS}${pageToken ? `&pageToken=${pageToken}` : ''}`
+      )
+      for (const m of page.messages || []) ids.push(m.id)
+      pageToken = page.nextPageToken || ''
+      if (ids.length >= MAX_EMAILS) {
+        moreThanMax = ids.length > MAX_EMAILS || Boolean(pageToken)
+        break
       }
-    )
-
-    if (!searchRes.ok) {
-      if (searchRes.status === 401) {
-        return NextResponse.json({ error: 'Not connected', emails: [] }, { status: 401 })
-      }
-      return NextResponse.json({ error: 'Failed to fetch emails', emails: [] }, { status: 500 })
-    }
-
-    const searchData = await searchRes.json()
-    const messages: { id: string }[] = searchData.messages || []
-
-    if (messages.length === 0) {
-      return respondWithToken({ emails: [] }, accessToken)
-    }
+    } while (pageToken)
 
     const emails = await Promise.all(
-      messages.slice(0, 15).map(async msg => {
-        const detailRes = await fetchWithRetry(
-          `https://gmail.googleapis.com/gmail/v1/users/me/messages/${msg.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`,
-          {
-            headers: { Authorization: `Bearer ${accessToken}` },
-            cache: 'no-store',
-          }
+      ids.slice(0, MAX_EMAILS).map(async id => {
+        const detail = await gmailGet<GmailMessage>(
+          accessToken,
+          `/messages/${id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Id&metadataHeaders=Precedence`
         )
-        const detail = await detailRes.json()
-        const headers: GmailHeader[] = detail.payload?.headers || []
-
-        const from = headers.find(h => h.name === 'From')?.value || ''
-        const subject = headers.find(h => h.name === 'Subject')?.value || ''
-        const date = headers.find(h => h.name === 'Date')?.value || ''
-        const snippet: string = detail.snippet || ''
-
-        const senderMatch = from.match(/^([^<]+)/)
-        const sender = senderMatch ? senderMatch[1].trim().replace(/"/g, '') : from
-
+        const headers = detail.payload?.headers
+        const { name, email } = parseSender(header(headers, 'From'))
+        const date = header(headers, 'Date')
         const time = date
-          ? new Date(date).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
+          ? new Date(date).toLocaleTimeString('en-US', {
+              hour: '2-digit',
+              minute: '2-digit',
+              timeZone: 'America/Los_Angeles',
+            })
           : ''
-
-        return { sender, subject, snippet, time }
+        return {
+          id,
+          sender: name,
+          senderEmail: email,
+          subject: header(headers, 'Subject'),
+          time,
+          isNewsletter: isNewsletterHeaders(headers),
+        }
       })
     )
 
-    return respondWithToken({ emails }, accessToken)
+    return withTokenCookie(NextResponse.json({ emails, moreThanMax }), accessToken)
   } catch (err) {
+    if (err instanceof GmailAuthError) {
+      return NextResponse.json({ error: 'Not connected', emails: [] }, { status: 401 })
+    }
     console.error('Emails error:', err)
     const message = err instanceof Error ? err.message : 'Failed to fetch emails'
     return NextResponse.json({ error: message, emails: [] }, { status: 500 })
   }
-}
-
-/** Persist a (possibly refreshed) access token back to the cookie. */
-function respondWithToken(body: object, accessToken: string): NextResponse {
-  const response = NextResponse.json(body)
-  response.cookies.set('gmail_access_token', accessToken, {
-    httpOnly: true,
-    secure: true,
-    maxAge: 3600,
-    path: '/',
-  })
-  return response
 }

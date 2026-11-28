@@ -1,12 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { fetchWithRetry } from '@/lib/retry'
 import { extractVideoId } from '@/lib/youtube'
-import { ownerFromRequest } from '@/lib/owner'
+import { isValidOwnerToken, ownerFromRequest } from '@/lib/owner'
 import { sbTrySelect } from '@/lib/supabase'
+import { findSource, saveSource, toSummary } from '@/lib/sources'
+import {
+  fetchVideoMetadata,
+  fetchYoutubeTranscript,
+  TranscriptUnavailableError,
+} from '@/lib/youtubeSource'
 
-export const maxDuration = 60
+// Long videos can come back from Supadata as a background job we wait on.
+export const maxDuration = 300
 
-const MAX_TRANSCRIPT_CHARS = 8000
 // How far back to look when checking whether a video has already been used
 // in a previous briefing — a soft, informational check only.
 const DUPLICATE_LOOKBACK = 40
@@ -16,10 +21,20 @@ interface BriefingSourcesRow {
   video_urls: string[] | null
 }
 
+/**
+ * Fetches a video's FULL transcript (English captions where they exist),
+ * saves it to this account's sources, and returns a short description. The
+ * transcript text itself stays on the server; the briefing reads it from the
+ * database by source id. A transcript saved earlier is reused, not re-bought.
+ */
 export async function POST(req: NextRequest) {
   try {
-    const { url } = await req.json()
+    const owner = ownerFromRequest(req)
+    if (!owner || !(await isValidOwnerToken(owner))) {
+      return NextResponse.json({ error: 'Invalid access token' }, { status: 401 })
+    }
 
+    const { url } = await req.json()
     if (!url || typeof url !== 'string') {
       return NextResponse.json({ error: 'No URL provided' }, { status: 400 })
     }
@@ -31,49 +46,66 @@ export async function POST(req: NextRequest) {
 
     let alreadyUsed = false
     let lastUsedAt: string | null = null
-    const owner = ownerFromRequest(req)
-    if (owner) {
-      const recentBriefings = await sbTrySelect<BriefingSourcesRow>(
-        'briefings',
-        `owner=eq.${encodeURIComponent(owner)}&select=created_at,video_urls&order=created_at.desc&limit=${DUPLICATE_LOOKBACK}`
-      )
-      const match = recentBriefings.find(b => (b.video_urls || []).some(u => extractVideoId(u) === videoId))
-      if (match) {
-        alreadyUsed = true
-        lastUsedAt = match.created_at
-      }
-    }
-
-    const res = await fetchWithRetry(
-      `https://api.supadata.ai/v1/youtube/transcript?videoId=${encodeURIComponent(videoId)}&text=true`,
-      { headers: { 'x-api-key': process.env.SUPADATA_API_KEY! } },
-      { retries: 2, timeoutMs: 45_000 }
+    const recentBriefings = await sbTrySelect<BriefingSourcesRow>(
+      'briefings',
+      `owner=eq.${encodeURIComponent(owner)}&select=created_at,video_urls&order=created_at.desc&limit=${DUPLICATE_LOOKBACK}`
     )
-
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}))
-      return NextResponse.json({
-        transcript: null,
-        error: err.message || 'Transcript not available for this video',
-      })
+    const match = recentBriefings.find(b => (b.video_urls || []).some(u => extractVideoId(u) === videoId))
+    if (match) {
+      alreadyUsed = true
+      lastUsedAt = match.created_at
     }
 
-    const data = await res.json()
-    const text: string = data.content || data.transcript || ''
-
-    if (!text || text.length < 50) {
-      return NextResponse.json({ transcript: null, error: 'No transcript found for this video' })
+    // Reuse a transcript this account already has — no second Supadata charge.
+    const existing = await findSource(owner, 'youtube', videoId)
+    if (existing && existing.full_text && existing.status !== 'failed') {
+      return NextResponse.json({ ...toSummary(existing), videoId, alreadyUsed, lastUsedAt, reused: true })
     }
 
-    return NextResponse.json({
-      transcript: text.slice(0, MAX_TRANSCRIPT_CHARS),
-      videoId,
-      alreadyUsed,
-      lastUsedAt,
+    let transcript
+    try {
+      transcript = await fetchYoutubeTranscript(videoId)
+    } catch (err) {
+      const message =
+        err instanceof TranscriptUnavailableError
+          ? err.message
+          : `Couldn't fetch the transcript: ${err instanceof Error ? err.message : 'unknown error'}`
+      return NextResponse.json({ error: message, videoId })
+    }
+
+    const meta = await fetchVideoMetadata(videoId)
+    const isEnglish = transcript.language === 'en' || transcript.language?.startsWith('en-') === true
+    const languageNote = isEnglish
+      ? null
+      : `No English captions exist for this video. The transcript is in "${transcript.language || 'unknown'}"` +
+        (transcript.availableLanguages.length
+          ? ` (available: ${transcript.availableLanguages.join(', ')}).`
+          : '.') +
+        ' Claude will read it in that language. Remove the video if you don\'t want that.'
+
+    const saved = await saveSource({
+      owner,
+      kind: 'youtube',
+      external_id: videoId,
+      url: `https://www.youtube.com/watch?v=${videoId}`,
+      title: meta.title,
+      author: meta.channel,
+      published_at: meta.publishedAt,
+      language: transcript.language,
+      full_text: transcript.text,
+      status: isEnglish ? 'complete' : 'not_english',
+      status_note: languageNote,
+      metadata: {
+        availableLanguages: transcript.availableLanguages,
+        durationSeconds: meta.durationSeconds,
+        transcriptMode: 'native',
+      },
     })
+
+    return NextResponse.json({ ...toSummary(saved), videoId, alreadyUsed, lastUsedAt, reused: false })
   } catch (err) {
     console.error('Transcript error:', err)
     const message = err instanceof Error ? err.message : 'Transcription failed'
-    return NextResponse.json({ transcript: null, error: message })
+    return NextResponse.json({ error: message })
   }
 }

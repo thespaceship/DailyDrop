@@ -1,6 +1,14 @@
-export const CLAUDE_MODEL = 'claude-sonnet-4-6'
+export const CLAUDE_MODEL = 'claude-sonnet-5-5'
 
 export const DEFAULT_VOICE_ID = 'onyx'
+
+/**
+ * Most source text sent to Claude in one request (~375k tokens). Above this,
+ * the largest sources are first condensed into detailed notes that cover all
+ * of their text — nothing is ever cut off. Shared by the browser (to decide
+ * when to condense) and the server (to enforce it).
+ */
+export const SINGLE_PASS_MAX_CHARS = 1_500_000
 
 export interface Voice {
   id: string
@@ -44,10 +52,12 @@ export const LENGTH_TARGETS: Record<BriefingLength, string> = {
   long: '5700-5900',
 }
 
+// Ceilings on what Claude writes for a briefing. Sonnet 5.5's hidden thinking
+// counts toward this too, so these leave generous room above the script itself.
 export const LENGTH_MAX_TOKENS: Record<BriefingLength, number> = {
-  short: 8000,
-  medium: 10000,
-  long: 13000,
+  short: 24000,
+  medium: 28000,
+  long: 32000,
 }
 
 /** Section markers Claude emits in scripts. Rendered as headers in the UI, stripped before TTS. */

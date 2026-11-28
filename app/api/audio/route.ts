@@ -4,16 +4,20 @@ import { DEFAULT_VOICE_ID, VOICE_IDS } from '@/lib/constants'
 import { uploadAudioToStorage } from '@/lib/storage'
 import { stripSectionMarkers } from '@/lib/textUtils'
 import { ttsCost } from '@/lib/pricing'
-import { ownerFromRequest } from '@/lib/owner'
+import { isValidOwnerToken, ownerFromRequest } from '@/lib/owner'
 import { logApiUsage } from '@/lib/usageLog'
 
-export const maxDuration = 180
+export const maxDuration = 300
 
 const CHUNK_SIZE = 4000
 const CONCURRENCY = 3
 
 export async function POST(req: NextRequest) {
   try {
+    const owner = ownerFromRequest(req)
+    if (!owner || !(await isValidOwnerToken(owner))) {
+      return NextResponse.json({ error: 'Invalid access token' }, { status: 401 })
+    }
     const { script, voiceId } = await req.json()
 
     if (!script || typeof script !== 'string') {
@@ -54,7 +58,7 @@ export async function POST(req: NextRequest) {
     // browser no longer needs to stay awake for the upload to succeed.
     const audioUrl = await uploadAudioToStorage(buffer)
     const cost = ttsCost(script)
-    await logApiUsage(ownerFromRequest(req), 'audio_narration', 'openai', cost)
+    await logApiUsage(owner, 'audio_narration', 'openai', cost)
 
     // Only send the audio bytes back if the upload failed. Vercel caps
     // response bodies at ~4.5MB, and base64 inflates the MP3 by a third, so

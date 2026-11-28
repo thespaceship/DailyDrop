@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Library, Plus, Trash2, AlertTriangle, Paperclip, X } from 'lucide-react'
 import { formatCost } from '@/lib/pricing'
-import { uploadLibraryFile } from '@/lib/storage'
+import { uploadLibraryFile } from '@/lib/libraryUpload'
 import type { LibraryDocument } from '@/lib/types'
 
 const MAX_FILE_BYTES = 32 * 1024 * 1024 // 32MB
@@ -98,14 +98,13 @@ export default function LibraryTab({ token }: LibraryTabProps) {
       let res: Response
       if (pdfFile) {
         setSavingLabel('Uploading file...')
-        const fileUrl = await uploadLibraryFile(pdfFile)
-        if (!fileUrl) throw new Error('Failed to upload the file. Please try again.')
+        const filePath = await uploadLibraryFile(pdfFile, token)
 
         setSavingLabel('Reading and summarizing...')
         res = await fetch('/api/library', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-drop-token': token },
-          body: JSON.stringify({ title, fileUrl, fileName: pdfFile.name }),
+          body: JSON.stringify({ title, filePath, fileName: pdfFile.name }),
         })
       } else {
         setSavingLabel('Summarizing and saving...')
