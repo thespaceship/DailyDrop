@@ -179,7 +179,9 @@ export function jsonParams({ model, prompt, schema, effort, maxTokens = 32000 })
     model,
     max_tokens: maxTokens,
     system: SYSTEM,
-    messages: [{ role: 'user', content: prompt }],
+    // toWellFormed(): trimming text can split an emoji in half, which isn't
+    // valid JSON text; this replaces any half-character with a placeholder.
+    messages: [{ role: 'user', content: prompt.toWellFormed() }],
     output_config: { effort, format: { type: 'json_schema', schema } },
   }
 }

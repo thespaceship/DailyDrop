@@ -35,10 +35,16 @@ async function accessToken() {
   return access
 }
 async function gmail(p) {
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 8; i++) {
+    // Gentle pace: stays well inside Gmail's per-minute allowance, which the
+    // live app shares.
+    await sleep(150)
     const res = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me${p}`, { headers: { Authorization: `Bearer ${await accessToken()}` } })
-    if (res.status === 429 || res.status >= 500) {
-      await sleep(2000 * 2 ** i)
+    if (res.status === 429 || res.status >= 500 || res.status === 403) {
+      const body = await res.text()
+      // 403 is also Gmail's "per-minute quota used up" — wait and retry.
+      if (res.status === 403 && !/quota|rate/i.test(body)) throw new Error(`Gmail HTTP 403: ${body.slice(0, 200)}`)
+      await sleep(res.status === 403 ? 65_000 : 2000 * 2 ** i)
       continue
     }
     if (!res.ok) throw new Error(`Gmail HTTP ${res.status}`)
@@ -91,7 +97,7 @@ console.log(`${work.length} briefings with saved newsletter senders`)
 const indexFile = path.join(DIR, 'index.json')
 const index = readJson(indexFile, { briefings: {} })
 
-await pool(work, 3, async b => {
+await pool(work, 1, async b => {
   if (index.briefings[b.id]?.done) return
   const after = appWindowStart(b.created_at)
   const before = Math.floor(new Date(b.created_at).getTime() / 1000) + 60
@@ -104,7 +110,7 @@ await pool(work, 3, async b => {
   } while (pageToken && ids.length < 500)
 
   // Headers only, for every message in the window.
-  const metas = await pool(ids, 5, async id => {
+  const metas = await pool(ids, 2, async id => {
     const m = await gmail(`/messages/${id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Id&metadataHeaders=Precedence`)
     const h = m.payload?.headers
     return { id, sender: senderName(hdr(h, 'From')), subject: hdr(h, 'Subject'), date: hdr(h, 'Date'), internalDate: Number(m.internalDate), newsletter: isNewsletter(h) }
@@ -142,6 +148,7 @@ await pool(work, 3, async b => {
     writeJson(file, { messageId: mt.messageId, sender: mt.sender, subject: mt.subject, date: hdr(full.payload?.headers, 'Date'), internalDate: Number(full.internalDate), chars: text.length, text })
   }
 
+  console.log(`${b.created_at.slice(0, 10)}: ${matches.filter(x => x.status === 'matched').length} newsletters, ${matches.filter(x => x.status === 'skipped_not_a_newsletter').length} skipped, ${matches.filter(x => x.status === 'not_found').length} not found`)
   index.briefings[b.id] = { createdAt: b.created_at, windowEmails: ids.length, matches, done: true }
   writeJson(indexFile, index)
 })
