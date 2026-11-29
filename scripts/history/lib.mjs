@@ -71,7 +71,7 @@ export function spent(job) {
     .entries.filter(e => !job || e.job === job)
     .reduce((s, e) => s + e.cost, 0)
 }
-function record(entry) {
+export function record(entry) {
   const l = ledger()
   l.entries.push({ at: new Date().toISOString(), ...entry })
   writeJson(LEDGER, l)
@@ -84,7 +84,7 @@ export function checkBudget(job, capUsd) {
 
 // ---------- helpers ----------
 export const sleep = ms => new Promise(r => setTimeout(r, ms))
-async function fetchRetry(url, init = {}, { retries = 3, timeoutMs = 120_000 } = {}) {
+export async function fetchRetry(url, init = {}, { retries = 3, timeoutMs = 120_000 } = {}) {
   let last
   for (let i = 0; i <= retries; i++) {
     const ctl = new AbortController()
