@@ -165,4 +165,8 @@ Output the complete updated thesis document. Output only the thesis itself — n
 }
 const last = progress.steps.filter(s => s.file).pop()
 if (last && progress.steps.length === briefings.length) fs.copyFileSync(path.join(DIR, last.file), path.join(WORK, 'thesis', 'rebuilt-thesis-final.md'))
-console.log(`Done. Final rebuilt thesis: history-work/thesis/rebuilt-thesis-final.md. Spent $${spent(JOB).toFixed(2)}`)
+if (progress.steps.length === briefings.length) {
+  console.log(`Done. Final rebuilt thesis: history-work/thesis/rebuilt-thesis-final.md. Spent $${spent(JOB).toFixed(2)}`)
+} else {
+  console.log(`Paused after ${progress.steps.length}/${briefings.length} steps. Spent $${spent(JOB).toFixed(2)}`)
+}

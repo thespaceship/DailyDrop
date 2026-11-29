@@ -29,14 +29,14 @@ const vdir = path.join(WORK, 'calls', 'final')
 for (const f of fs.existsSync(vdir) ? fs.readdirSync(vdir) : []) {
   const v = readJson(path.join(vdir, f))
   for (const [i, c] of v.calls.entries()) {
-    calls.push({ ...c, id: `v_${v.videoId}_${i}`, kind: 'video', sourceId: v.videoId, channel: v.channel || 'unknown channel', title: v.title, publishedAt: v.publishedAt, link: `https://www.youtube.com/watch?v=${v.videoId}`, languageNote: v.spokenLanguage?.code && v.spokenLanguage.code !== 'en' ? `spoken in ${v.spokenLanguage.code}?` : null })
+    calls.push({ ...c, id: `v_${v.videoId}_${i}`, kind: 'video', sourceId: v.videoId, channel: (v.channel || 'unknown channel').trim(), title: v.title, publishedAt: v.publishedAt, link: `https://www.youtube.com/watch?v=${v.videoId}`, languageNote: v.spokenLanguage?.code && v.spokenLanguage.code !== 'en' ? `spoken in ${v.spokenLanguage.code}?` : null })
   }
 }
 const ndir = path.join(WORK, 'calls', 'final-newsletters')
 for (const f of fs.existsSync(ndir) ? fs.readdirSync(ndir) : []) {
   const n = readJson(path.join(ndir, f))
   for (const [i, c] of n.calls.entries()) {
-    calls.push({ ...c, id: `n_${n.messageId}_${i}`, kind: 'newsletter', sourceId: n.messageId, channel: n.sender, title: n.subject, publishedAt: n.publishedAt, link: null, languageNote: null })
+    calls.push({ ...c, id: `n_${n.messageId}_${i}`, kind: 'newsletter', sourceId: n.messageId, channel: (n.sender || '').trim(), title: n.subject, publishedAt: n.publishedAt, link: null, languageNote: null })
   }
 }
 const candidates = calls.filter(c =>
@@ -53,11 +53,12 @@ const CLASSIFY_SCHEMA = {
       type: 'array',
       items: {
         type: 'object', additionalProperties: false,
-        required: ['id', 'market', 'timeframe_start', 'timeframe_end', 'predicted_move_pct'],
+        required: ['id', 'market', 'call_kind', 'timeframe_start', 'timeframe_end', 'predicted_move_pct'],
         properties: {
           id: { type: 'string' },
           market: { type: 'string', enum: ['us_stocks', 'bitcoin', 'other'], description: 'us_stocks = S&P 500, Nasdaq, US stocks / "the market" broadly, big tech as a group, or the economy when tied to stocks. bitcoin = Bitcoin or crypto broadly. other = single stocks, sectors, bonds, gold, oil, currencies, etc.' },
-          timeframe_start: { type: 'string', description: 'ISO date the predicted move is expected to begin, or "none".' },
+          call_kind: { type: 'string', enum: ['forecast', 'hypothetical_or_question', 'volatility_only', 'valuation_or_fundamentals_only'], description: 'forecast = the speaker actually predicts a price move. hypothetical_or_question = "let\'s say", "what if", "imagine", a question, or a scenario they do not predict. volatility_only = expects choppiness/volatility, not a direction. valuation_or_fundamentals_only = about valuations, earnings or the economy without predicting prices.' },
+          timeframe_start: { type: 'string', description: 'Earliest ISO date the predicted move is expected to happen (e.g. "around the 2028 election" → 2028-09-01; "next year" → 2027-01-01; "by year end" → the publish date). "none" if no time frame is stated.' },
           timeframe_end: { type: 'string', description: 'ISO date by which it should have happened, from the stated time frame and the publish date (e.g. "by year end" → 2026-12-31; "next few weeks" → publish + 4 weeks; "this fall" → 2026-11-30). "none" if no time frame is stated.' },
           predicted_move_pct: { type: 'string', description: 'Stated or directly computable size of the move in percent, signed (e.g. "-20"), or "none". Only compute from a target level if the call itself states the current level too.' },
         },
@@ -79,7 +80,7 @@ for (let i = 0; i < candidates.length; i += GROUP) {
     },
   })
 }
-const cls = await runBatches({ job: JOB, capUsd: CAP_USD, requests: reqs, estimateUsd: () => 0.02, stateFile: path.join(OUT, 'classify-state.json') })
+const cls = await runBatches({ job: JOB, capUsd: CAP_USD, requests: reqs, estimateUsd: () => 0.02, stateFile: path.join(OUT, 'classify-state-v2.json') })
 const info = new Map()
 for (const r of Object.values(cls.results)) for (const it of r.items) info.set(it.id, it)
 
@@ -105,6 +106,9 @@ const scored = []
 for (const c of candidates) {
   const k = info.get(c.id)
   if (!k || k.market === 'other') continue
+  // Only real price forecasts can earn or lose points; what-ifs, questions,
+  // volatility-only and valuation-only remarks are not warnings or calls.
+  if (k.call_kind !== 'forecast') continue
   const m = MARKETS[k.market]
   const pub = c.publishedAt.slice(0, 10)
   if (pub >= m.start) continue // only content published before this market's start
@@ -167,6 +171,21 @@ for (const c of byQuote) {
   final.push({ ...c, _key: key })
 }
 
+// Same person written different ways ("Ben Cowen" / "Benjamin Cowen"):
+// plain names are matched on first initial + last name.
+function personKey(name) {
+  const n = normalize(name)
+  if (!n || n === 'unknown' || /[()]/.test(name)) return n
+  const parts = n.split(' ').filter(Boolean)
+  return parts.length >= 2 ? `${parts[0][0]} ${parts[parts.length - 1]}` : n
+}
+const displayName = new Map()
+for (const c of final) {
+  const k = personKey(c.speaker)
+  const cur = displayName.get(k)
+  if (!cur || c.speaker.length > cur.length) displayName.set(k, c.speaker)
+}
+
 // ---------- aggregate ----------
 function aggregate(list, keyFn, labelFn) {
   const groups = new Map()
@@ -199,15 +218,17 @@ const results = {}
 for (const mk of [...Object.keys(MARKETS), 'combined']) {
   const list = mk === 'combined' ? final : final.filter(c => c.market === mk)
   results[mk] = {
-    channels: aggregate(list, c => c.channel, c => c.channel),
-    people: aggregate(list.filter(c => ['clear', 'likely'].includes(c.attribution) && normalize(c.speaker) && normalize(c.speaker) !== 'unknown'), c => normalize(c.speaker), c => c.speaker),
+    // A channel is scored only on calls its own hosts/guests made — not on
+    // predictions it merely quoted from someone else (those count for that person).
+    channels: aggregate(list.filter(c => c.speaker_role !== 'quoted_third_party'), c => c.channel, c => c.channel),
+    people: aggregate(list.filter(c => ['clear', 'likely'].includes(c.attribution) && normalize(c.speaker) && normalize(c.speaker) !== 'unknown'), c => personKey(c.speaker), c => displayName.get(personKey(c.speaker)) || c.speaker),
   }
 }
 writeJson(path.join(OUT, 'scored.json'), { final, results })
 
 // ---------- report ----------
 const pct = x => `${Math.round(x * 100)}%`
-const quoteLine = c => `  - **${c.publishedAt.slice(0, 10)}** — ${c.speaker} on ${c.channel}${c.link ? ` ([link](${c.link}))` : ' (newsletter)'}: *"${c.quote.replace(/\s+/g, ' ')}"* — ${c.why} (quote check: ${c.quoteCheck.level}${c.attribution !== 'clear' ? `; speaker ${c.attribution}` : ''}${c.languageNote ? `; ${c.languageNote}` : ''})`
+const quoteLine = c => `  - **${c.publishedAt.slice(0, 10)}** — ${c.speaker} on ${c.channel} (time frame: ${c.timeframe})${c.link ? ` ([link](${c.link}))` : ' (newsletter)'}: *"${c.quote.replace(/\s+/g, ' ')}"* — ${c.why} (quote check: ${c.quoteCheck.level}${c.attribution !== 'clear' ? `; speaker ${c.attribution}` : ''}${c.languageNote ? `; ${c.languageNote}` : ''})`
 function table(rows) {
   const lines = ['| Rank | Name | Avg points per call | Net | Calls | Hit rate | Warnings | False alarms | Wrong way |', '|---|---|---|---|---|---|---|---|---|']
   rows.forEach((r, i) => lines.push(`| ${i + 1} | ${r.name}${r.channels.length && r.channels[0] !== r.name ? ` (${r.channels.slice(0, 2).join(', ')})` : ''} | ${r.avg.toFixed(2)} | ${r.net} | ${r.n} | ${pct(r.hitRate)} | ${r.warnings} | ${r.falseAlarms} | ${r.wrongWay} |`))
@@ -217,7 +238,7 @@ let md = `# Job D — Who best anticipated the most recent downturn?
 
 *Generated ${new Date().toISOString().slice(0, 10)} using the dates and rules you confirmed. Stocks: fall began Oct 6, 2026 (S&P 500 −11.5%, Nasdaq −19.9% to Nov 20). Bitcoin: began Sep 21, 2026 (−31.9% to Nov 20).*
 
-**Material:** ${calls.length} verified calls from ${new Set(calls.map(c => c.sourceId)).size} videos and newsletters; ${candidates.length} were directional and published before Oct 6; ${final.length} counted after removing other-market calls, repeats and recaps.
+**Material:** ${calls.length} calls from ${new Set(calls.map(c => c.sourceId)).size} videos and newsletters; ${candidates.length} were directional and published before Oct 6; ${final.length} counted after removing other-market calls, repeats and recaps.
 
 **How to read it:** "Avg points per call" is the ranking measure (so volume doesn't win). Hit rate = correct warnings ÷ all directional calls on that market. A source needs 3+ calls from 2+ different videos/emails to be ranked.
 
@@ -246,6 +267,9 @@ md += `
 - One downturn; being early this time doesn't prove anyone will be right next time.
 - YouTube captions have no speaker labels: people are credited only when the transcript gives clear or likely evidence; everything else counts for the channel only.
 - Quotes were checked word-for-word against the source (exact or near-exact only).
+- Channels are scored only on their own hosts' and guests' calls; predictions they merely quote from others count for the person quoted, not the channel.
+- Only real price forecasts count. What-if scenarios ("let's say stocks fell 50%…"), questions, volatility-only and valuation-only remarks earn no points either way.
+- A warning with a long time frame that includes the fall (e.g. "within the next two years") still counts, as the rules say; the time frame is shown next to each quote so you can judge.
 - Calls were extracted without the outcome; the model's knowledge stops before July 2026.
 - Spending for this step: $${spent(JOB).toFixed(2)}.
 `
